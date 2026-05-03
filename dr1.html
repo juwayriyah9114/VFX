@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Strange Arts — Hand Portal</title>
+
+<!-- MediaPipe Hands -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+<style>
+/* ── Reset ───────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+@import url('https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700&family=Cinzel:wght@400;600&display=swap');
+
+:root {
+  --gold:   #ffaa00;
+  --orange: #ff6600;
+  --ember:  #ff3300;
+  --cream:  #fff3cc;
+  --dark:   #040407;
+}
+
+html, body {
+  width: 100%; height: 100%;
+  background: var(--dark);
+  overflow: hidden;
+  font-family: 'Cinzel', serif;
+}
+
+/* ── Layer Stack ─────────────────────────────────────────────── */
+/* 1. video (hidden source)  */
+/* 2. bg canvas (stars/glow) */
+/* 3. portal canvas          */
+/* 4. beam canvas (top)      */
+/* 5. UI                     */
+
+#video {
+  position: fixed; opacity: 0; pointer-events: none;
+  width: 1px; height: 1px;
+}
+
+canvas {
+  position: fixed;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+}
+#c-bg     { z-index: 1; }
+#c-portal { z-index: 2; }
+#c-hand   { z-index: 3; }  /* hand skeleton + beams */
+
+/* ── Loading / Permission Screen ─────────────────────────────── */
+#loader {
+  position: fixed; inset: 0; z-index: 50;
+  background: var(--dark);
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 24px;
+  transition: opacity 0.8s;
+}
+#loader.hidden { opacity: 0; pointer-events: none; }
+
+#loader-title {
+  font-family: 'Cinzel Decorative', serif;
+  font-size: clamp(20px, 4vw, 38px);
+  color: var(--cream);
+  text-shadow: 0 0 30px var(--gold), 0 0 80px var(--orange);
+  letter-spacing: 0.15em;
+  text-align: center;
+}
+#loader-sub {
+  font-size: clamp(11px, 1.5vw, 14px);
+  letter-spacing: 0.28em;
+  color: var(--gold);
+  text-align: center;
+  line-height: 2;
+}
+
+#start-btn {
+  margin-top: 12px;
+  padding: 14px 44px;
+  font-family: 'Cinzel', serif;
+  font-size: 13px;
+  letter-spacing: 0.3em;
+  color: var(--dark);
+  background: linear-gradient(135deg, var(--gold), var(--orange));
+  border: none;
+  border-radius: 2px;
+  cursor: pointer;
+  box-shadow: 0 0 24px var(--gold), 0 0 60px var(--orange);
+  transition: transform 0.15s, box-shadow 0.15s;
+}
+#start-btn:hover {
+  transform: scale(1.05);
+  box-shadow: 0 0 40px var(--gold), 0 0 90px var(--orange);
+}
+
+/* ── HUD ─────────────────────────────────────────────────────── */
+#hud {
+  position: fixed; inset: 0; z-index: 10;
+  pointer-events: none;
+  display: flex; flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  padding: 30px 40px;
+}
+#hud-title {
+  font-family: 'Cinzel Decorative', serif;
+  font-size: clamp(14px, 2.4vw, 26px);
+  color: var(--cream);
+  text-shadow: 0 0 20px var(--gold), 0 0 50px var(--orange);
+  letter-spacing: 0.18em;
+  text-align: center;
+  opacity: 0;
+  transition: opacity 1s;
+}
+#hud-title.show { opacity: 1; }
+
+#hud-hint {
+  font-size: clamp(9px, 1.1vw, 12px);
+  letter-spacing: 0.24em;
+  color: rgba(255,180,60,0.6);
+  text-align: center;
+  line-height: 2;
+  opacity: 0;
+  transition: opacity 1s 0.5s;
+}
+#hud-hint.show { opacity: 1; }
+#hud-hint b { color: var(--gold); }
+
+/* ── Status badge ────────────────────────────────────────────── */
+#status {
+  position: fixed; top: 50%; left: 50%;
+  transform: translate(-50%, -200%);
+  z-index: 20; pointer-events: none;
+  font-size: 11px; letter-spacing: 0.3em;
+  color: var(--gold);
+  text-shadow: 0 0 12px var(--gold);
+  opacity: 0; transition: opacity 0.4s;
+}
+
+/* ── Mirror video preview (small, corner) ───────────────────── */
+#preview {
+  position: fixed;
+  bottom: 28px; right: 28px;
+  width: 160px; height: 110px;
+  border: 1px solid rgba(255,160,20,0.3);
+  border-radius: 4px;
+  overflow: hidden;
+  z-index: 15;
+  opacity: 0.55;
+  transform: scaleX(-1); /* mirror */
+  display: none;
+}
+#preview video {
+  width: 100%; height: 100%;
+  object-fit: cover;
+  position: static;
+  opacity: 1;
+}
+</style>
+</head>
+<body>
+
+<!-- Hidden video source -->
+<video id="video" playsinline></video>
+
+<!-- Render layers -->
+<canvas id="c-bg"></canvas>
+<canvas id="c-portal"></canvas>
+<canvas id="c-hand"></canvas>
+
+<!-- Camera preview -->
+<div id="preview"><video id="preview-vid" playsinline autoplay muted></video></div>
+
+<!-- Loading screen -->
+<div id="loader">
+  <div id="loader-title">MYSTIC ARTS<br><span style="font-family:'Cinzel',serif;font-size:0.4em;letter-spacing:0.35em;color:var(--gold)">HAND OF THE SORCERER</span></div>
+  <div id="loader-sub">
+    Point your palm at the camera<br>
+    Your hand becomes the conduit<br>
+    <span style="color:rgba(255,180,60,0.45);font-size:0.85em">Camera access required</span>
+  </div>
+  <button id="start-btn">OPEN THE EYE</button>
+</div>
+
+<!-- HUD -->
+<div id="hud">
+  <div id="hud-title">HAND OF KAMAR-TAJ</div>
+  <div id="hud-hint">
+    <b>OPEN PALM</b> → summon portal &nbsp;·&nbsp;
+    <b>POINT FINGER</b> → fire beam &nbsp;·&nbsp;
+    <b>FIST</b> → close portal
+  </div>
+</div>
+<div id="status"></div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════════
+   DR. STRANGE HAND PORTAL
+   Uses MediaPipe Hands for real-time hand landmark detection.
+   Renders energy beams from palm + fingertips onto portal canvas.
+═══════════════════════════════════════════════════════════════ */
+
+const TAU   = Math.PI * 2;
+const lerp  = (a, b, t) => a + (b - a) * t;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const rand  = (lo, hi) => lo + Math.random() * (hi - lo);
+
+// ── Canvas Setup ────────────────────────────────────────────────
+function mkCanvas(id) {
+  const c = document.getElementById(id);
+  const ctx = c.getContext('2d');
+  function resize() { c.width = window.innerWidth; c.height = window.innerHeight; }
+  resize();
+  window.addEventListener('resize', resize);
+  return { c, ctx };
+}
+const BG     = mkCanvas('c-bg');
+const PORTAL = mkCanvas('c-portal');
+const HAND   = mkCanvas('c-hand');
+
+// ── Portal State ────────────────────────────────────────────────
+const portal = {
+  scale:     0,
+  targetScale: 0,
+  cx: 0, cy: 0,
+  baseR: 0,
+  tiltX: 0, tiltY: 0,
+};
+
+function updateGeo() {
+  portal.cx    = PORTAL.c.width  * 0.5;
+  portal.cy    = PORTAL.c.height * 0.48;
+  portal.baseR = Math.min(PORTAL.c.width, PORTAL.c.height) * 0.20;
+}
+updateGeo();
+window.addEventListener('resize', updateGeo);
+
+// ── Hand Tracking Data ──────────────────────────────────────────
+let handData = null;   // latest MediaPipe result
+let gestureState = 'none';  // 'open', 'point', 'fist', 'none'
+
+// ── Gesture Detection ───────────────────────────────────────────
+// MediaPipe hand landmarks: 0=wrist, 4=thumb-tip, 8=index-tip,
+// 12=middle-tip, 16=ring-tip, 20=pinky-tip
+// 5=index-MCP, 9=middle-MCP, 13=ring-MCP, 17=pinky-MCP
+function detectGesture(lm) {
+  // Finger "extended" = tip.y < pip.y (higher on screen = smaller y)
+  // landmarks: tip, dip, pip, mcp indices per finger
+  const fingers = [
+    [8, 6],   // index  tip, pip
+    [12, 10], // middle
+    [16, 14], // ring
+    [20, 18], // pinky
+  ];
+  const extended = fingers.map(([tip, pip]) => lm[tip].y < lm[pip].y);
+  const allOpen  = extended.every(Boolean);
+  const allClosed= extended.every(e => !e);
+  const onlyIndex= extended[0] && !extended[1] && !extended[2] && !extended[3];
+
+  if (allOpen)    return 'open';
+  if (allClosed)  return 'fist';
+  if (onlyIndex)  return 'point';
+  return 'partial';
+}
+
+// ── Rings ───────────────────────────────────────────────────────
+const rings = [
+  { r: 1.00, w: 4,   spd:  0.006, dash: [12,6],  glow: 18 },
+  { r: 1.13, w: 2.5, spd: -0.010, dash: [5,10],  glow: 10 },
+  { r: 1.25, w: 3,   spd:  0.008, dash: [20,4],  glow: 14 },
+  { r: 1.40, w: 2,   spd: -0.005, dash: [8,12],  glow: 8  },
+  { r: 0.80, w: 3,   spd: -0.007, dash: [15,8],  glow: 12 },
+  { r: 0.60, w: 2,   spd:  0.015, dash: [6,6],   glow: 8  },
+];
+rings.forEach(r => r.angle = 0);
+
+// Rune glyphs (same as before)
+const RUNE_FNS = [
+  (c,r)=>{ c.beginPath(); for(let i=0;i<3;i++){const a=(i/3)*TAU-Math.PI/2; i?c.lineTo(Math.cos(a)*r,Math.sin(a)*r):c.moveTo(Math.cos(a)*r,Math.sin(a)*r);} c.closePath();c.stroke();c.beginPath();c.arc(0,0,r*.4,0,TAU);c.stroke(); },
+  (c,r)=>{ c.beginPath();c.ellipse(0,0,r,r*.55,0,0,TAU);c.stroke();c.beginPath();c.arc(0,0,r*.35,0,TAU);c.stroke();c.beginPath();c.moveTo(-r,0);c.lineTo(r,0);c.stroke(); },
+  (c,r)=>{ for(let i=0;i<6;i++){const a=(i/6)*TAU;c.beginPath();c.moveTo(0,0);c.lineTo(Math.cos(a)*r,Math.sin(a)*r);c.stroke();}c.beginPath();c.arc(0,0,r*.5,0,TAU);c.stroke(); },
+  (c,r)=>{ for(let i=0;i<8;i++){const a=(i/8)*TAU;c.beginPath();c.moveTo(0,0);c.lineTo(Math.cos(a)*r,Math.sin(a)*r);c.stroke();}c.beginPath();c.arc(0,0,r*.6,0,TAU);c.stroke(); },
+];
+const runeOrbit = Array.from({length:4},(_,i)=>({
+  fn: RUNE_FNS[i], angle:(i/4)*TAU,
+  speed: 0.0009*(i%2?1:-1), size:0.09, opacity:0.75
+}));
+
+// ── Particles ───────────────────────────────────────────────────
+class Spark {
+  constructor(x, y, vx, vy, hue, big=false) {
+    this.x=x; this.y=y; this.vx=vx; this.vy=vy;
+    this.life=rand(0.5,1); this.decay=rand(0.012,0.028);
+    this.r = big ? rand(2,5) : rand(1,3);
+    this.hue=hue; this.dead=false;
+  }
+  update() {
+    this.x+=this.vx; this.y+=this.vy;
+    this.vy+=0.05; this.vx*=0.98;
+    this.life-=this.decay;
+    if(this.life<=0) this.dead=true;
+  }
+  draw(ctx) {
+    const a=clamp(this.life,0,1);
+    ctx.save();
+    ctx.globalAlpha=a*a;
+    ctx.shadowBlur=14; ctx.shadowColor=`hsl(${this.hue},100%,65%)`;
+    ctx.fillStyle=`hsl(${this.hue},100%,${60+a*30}%)`;
+    ctx.beginPath(); ctx.arc(this.x,this.y,this.r*a,0,TAU); ctx.fill();
+    ctx.restore();
+  }
+}
+
+let sparks = [];
+const MAX_SP = 500;
+function addSpark(x,y,vx,vy,hue,big) {
+  if(sparks.length<MAX_SP) sparks.push(new Spark(x,y,vx,vy,hue,big));
+}
+
+// ── Beam Trail ──────────────────────────────────────────────────
+// Stores recent palm positions to draw trailing beam
+class BeamTrail {
+  constructor(hue) { this.pts=[]; this.hue=hue; this.maxLen=28; }
+  push(x,y) {
+    this.pts.push({x,y});
+    if(this.pts.length>this.maxLen) this.pts.shift();
+  }
+  clear() { this.pts=[]; }
+  draw(ctx) {
+    if(this.pts.length<2) return;
+    for(let i=1;i<this.pts.length;i++){
+      const t=i/this.pts.length;
+      const p0=this.pts[i-1], p1=this.pts[i];
+      const a=t*t;
+      ctx.save();
+      ctx.globalAlpha=a*0.85;
+      ctx.shadowBlur=20*t; ctx.shadowColor=`hsl(${this.hue},100%,60%)`;
+      ctx.strokeStyle=`hsl(${this.hue},100%,${55+t*30}%)`;
+      ctx.lineWidth=(1+t*5)*a;
+      ctx.lineCap='round';
+      ctx.beginPath(); ctx.moveTo(p0.x,p0.y); ctx.lineTo(p1.x,p1.y); ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+
+// One trail per fingertip + palm
+const trails = {
+  palm:   new BeamTrail(30),
+  index:  new BeamTrail(45),
+  middle: new BeamTrail(25),
+  ring:   new BeamTrail(38),
+  pinky:  new BeamTrail(20),
+  thumb:  new BeamTrail(50),
+};
+
+// ── Stars ───────────────────────────────────────────────────────
+const STARS = Array.from({length:220},()=>({
+  x:rand(0,1),y:rand(0,1),r:rand(.4,1.8),
+  a:rand(.1,.7),tw:rand(.5,2),tOff:rand(0,TAU)
+}));
+
+// ── Draw Background ─────────────────────────────────────────────
+function drawBG(t) {
+  const {c,ctx}=BG;
+  ctx.clearRect(0,0,c.width,c.height);
+  // Space
+  const g=ctx.createRadialGradient(c.width/2,c.height/2,0,c.width/2,c.height/2,c.width*.75);
+  g.addColorStop(0,'rgba(10,4,2,1)');g.addColorStop(1,'rgba(2,1,4,1)');
+  ctx.fillStyle=g; ctx.fillRect(0,0,c.width,c.height);
+  // Stars
+  STARS.forEach(s=>{
+    const tw=.5+.5*Math.sin(t*s.tw+s.tOff);
+    ctx.globalAlpha=s.a*tw; ctx.fillStyle='#fff';
+    ctx.beginPath();ctx.arc(s.x*c.width,s.y*c.height,s.r,0,TAU);ctx.fill();
+  });
+  ctx.globalAlpha=1;
+  // Ambient portal glow
+  if(portal.scale>0){
+    const am=ctx.createRadialGradient(portal.cx,portal.cy,0,portal.cx,portal.cy,portal.baseR*3.5);
+    am.addColorStop(0,`rgba(255,110,0,${.12*portal.scale})`);
+    am.addColorStop(.5,`rgba(255,50,0,${.05*portal.scale})`);
+    am.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=am; ctx.fillRect(0,0,c.width,c.height);
+  }
+}
+
+// ── Draw Portal ─────────────────────────────────────────────────
+function drawPortal(t) {
+  const {c,ctx}=PORTAL;
+  const {cx,cy,baseR,scale,tiltX,tiltY}=portal;
+  ctx.clearRect(0,0,c.width,c.height);
+  if(scale<0.01) return;
+
+  const R=baseR, sc=scale;
+  const pulse=.88+.12*Math.sin(t*3.4);
+
+  // Edge halos
+  [3,2.2,1.6,1.15].forEach((mult,i)=>{
+    const a=[.05,.09,.14,.20][i]*sc*pulse;
+    const gr=ctx.createRadialGradient(cx,cy,R*mult*.6,cx,cy,R*mult);
+    gr.addColorStop(0,`rgba(255,100,0,${a})`);gr.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=gr; ctx.beginPath();ctx.arc(cx,cy,R*mult,0,TAU);ctx.fill();
+  });
+
+  // Rim
+  const rim=ctx.createRadialGradient(cx,cy,R*.88,cx,cy,R*1.06);
+  rim.addColorStop(0,'rgba(255,200,60,0)');
+  rim.addColorStop(.45,`rgba(255,160,20,${.9*sc*pulse})`);
+  rim.addColorStop(.7,`rgba(255,80,0,${.6*sc*pulse})`);
+  rim.addColorStop(1,'rgba(255,40,0,0)');
+  ctx.fillStyle=rim; ctx.beginPath();ctx.arc(cx,cy,R*1.06,0,TAU);ctx.fill();
+
+  // Vortex interior (clipped)
+  ctx.save();
+  ctx.beginPath(); ctx.arc(cx,cy,R*.95,0,TAU); ctx.clip();
+  for(let l=0;l<5;l++){
+    const frac=l/5;
+    for(let i=0;i<4;i++){
+      const a=t*(l%2?-.28:.32)+(i/4)*TAU+frac*TAU;
+      const sx=cx+Math.cos(a)*R*.3, sy=cy+Math.sin(a)*R*.3;
+      const gr=ctx.createRadialGradient(sx,sy,0,sx,sy,R*.95);
+      const hue=22+frac*22+i*8;
+      gr.addColorStop(0,`hsla(${hue},100%,68%,${.16*sc})`);
+      gr.addColorStop(.5,`hsla(${hue},100%,40%,${.07*sc})`);
+      gr.addColorStop(1,'rgba(0,0,0,0)');
+      ctx.fillStyle=gr; ctx.fillRect(cx-R,cy-R,R*2,R*2);
+    }
+  }
+  // Dark center
+  const dc=ctx.createRadialGradient(cx,cy,0,cx,cy,R);
+  dc.addColorStop(0,`rgba(0,0,0,${.93*sc})`);
+  dc.addColorStop(.6,`rgba(8,3,0,${.7*sc})`);
+  dc.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=dc; ctx.fillRect(cx-R,cy-R,R*2,R*2);
+  ctx.restore();
+
+  // Rings
+  rings.forEach(ring=>{
+    ring.angle+=ring.spd;
+    const r=R*ring.r*sc; if(r<2) return;
+    const rx=r*(1+tiltX*.16*ring.r), ry=r*(1-tiltY*.12*ring.r*.7);
+    ctx.save();
+    ctx.translate(cx+tiltX*14*sc, cy+tiltY*9*sc);
+    ctx.rotate(ring.angle);
+    ctx.shadowBlur=ring.glow*sc; ctx.shadowColor=`rgba(255,${120+ring.r*35},0,.9)`;
+    ctx.strokeStyle=`rgba(255,${145+ring.r*28},30,${.88*sc})`;
+    ctx.lineWidth=ring.w*sc; ctx.setLineDash(ring.dash);
+    ctx.beginPath();ctx.ellipse(0,0,rx,ry,0,0,TAU);ctx.stroke();
+    // highlight
+    ctx.shadowBlur=ring.glow*2*sc; ctx.shadowColor='#ffe080';
+    ctx.strokeStyle=`rgba(255,230,110,${.48*sc})`; ctx.lineWidth=ring.w*.5*sc;
+    ctx.setLineDash([ring.dash[0]*.5,ring.dash[1]*2]);
+    ctx.beginPath();ctx.ellipse(0,0,rx,ry,0,0,TAU);ctx.stroke();
+    ctx.restore();
+  });
+
+  // Runes
+  runeOrbit.forEach(rune=>{
+    rune.angle+=rune.speed;
+    const orbitR=R*1.52*sc;
+    const rx=cx+Math.cos(rune.angle)*orbitR*(1+tiltX*.1);
+    const ry_=cy+Math.sin(rune.angle)*orbitR*(1-tiltY*.08);
+    const sz=R*rune.size*sc; if(sz<4) return;
+    ctx.save();
+    ctx.translate(rx,ry_);ctx.rotate(rune.angle*.7+t*.2);
+    ctx.globalAlpha=rune.opacity*sc;
+    ctx.shadowBlur=14*sc; ctx.shadowColor='#ff9900';
+    ctx.strokeStyle=`rgba(255,${175+Math.sin(t*2+rune.angle)*38},38,.95)`;
+    ctx.lineWidth=1.5*sc; ctx.setLineDash([]);
+    rune.fn(ctx,sz); ctx.restore();
+  });
+}
+
+// ── Draw Hand Layer ─────────────────────────────────────────────
+// lm: array of {x,y,z} normalized [0-1]
+function lmToScreen(lm) {
+  // MediaPipe x is mirrored, so flip x
+  return {
+    x: (1 - lm.x) * HAND.c.width,
+    y: lm.y * HAND.c.height
+  };
+}
+
+const CONNECTIONS = [
+  // Thumb
+  [0,1],[1,2],[2,3],[3,4],
+  // Index
+  [0,5],[5,6],[6,7],[7,8],
+  // Middle
+  [0,9],[9,10],[10,11],[11,12],
+  // Ring
+  [0,13],[13,14],[14,15],[15,16],
+  // Pinky
+  [0,17],[17,18],[18,19],[19,20],
+  // Palm
+  [5,9],[9,13],[13,17],
+];
+
+let beamTarget = {x: portal.cx, y: portal.cy};  // portal follows beam
+
+function drawHandLayer(t, gesture, landmarks) {
+  const {c,ctx}=HAND;
+  ctx.clearRect(0,0,c.width,c.height);
+  if(!landmarks) return;
+
+  const lm = landmarks;
+  const pts = lm.map(lmToScreen);
+
+  // ── Skeleton ─────────────────────────────────
+  ctx.save();
+  ctx.shadowBlur=18; ctx.shadowColor='#ff8800';
+  CONNECTIONS.forEach(([a,b])=>{
+    const p0=pts[a],p1=pts[b];
+    const grd=ctx.createLinearGradient(p0.x,p0.y,p1.x,p1.y);
+    grd.addColorStop(0,'rgba(255,160,40,0.7)');
+    grd.addColorStop(1,'rgba(255,80,0,0.5)');
+    ctx.strokeStyle=grd; ctx.lineWidth=2.5;
+    ctx.beginPath();ctx.moveTo(p0.x,p0.y);ctx.lineTo(p1.x,p1.y);ctx.stroke();
+  });
+  ctx.restore();
+
+  // ── Joint dots ───────────────────────────────
+  pts.forEach((p,i)=>{
+    const isKey=[0,4,8,12,16,20].includes(i);
+    ctx.save();
+    ctx.shadowBlur=isKey?24:10; ctx.shadowColor='#ff9900';
+    ctx.fillStyle=isKey?'rgba(255,200,60,0.95)':'rgba(255,120,30,0.7)';
+    ctx.beginPath();ctx.arc(p.x,p.y,isKey?5:3,0,TAU);ctx.fill();
+    ctx.restore();
+  });
+
+  // ── Emit sparks from tips ─────────────────────
+  const tipIdxs=[4,8,12,16,20];
+  const trailKeys=['thumb','index','middle','ring','pinky'];
+  tipIdxs.forEach((idx,i)=>{
+    const p=pts[idx];
+    trails[trailKeys[i]].push(p.x,p.y);
+    // Emit sparks
+    if(gesture==='open'||gesture==='point'){
+      for(let s=0;s<(gesture==='point'&&i===1?5:2);s++){
+        const angle=rand(0,TAU);
+        const spd=rand(.5,3);
+        addSpark(p.x,p.y,Math.cos(angle)*spd,Math.sin(angle)*spd,
+                 rand(20,50), gesture==='point'&&i===1);
+      }
+    }
+  });
+
+  // ── PALM BEAM ────────────────────────────────
+  const palm=pts[0];
+  trails.palm.push(palm.x,palm.y);
+
+  // Compute palm-to-portal direction
+  const dx=portal.cx-palm.x, dy=portal.cy-palm.y;
+  const dist=Math.hypot(dx,dy)||1;
+  const ndx=dx/dist, ndy=dy/dist;
+
+  if(gesture==='open'||gesture==='point'){
+    // Draw energy beam from palm toward portal
+    const beamLen = gesture==='point' ? dist : Math.min(dist,200);
+    const ex=palm.x+ndx*beamLen, ey=palm.y+ndy*beamLen;
+
+    // Core beam
+    ctx.save();
+    ctx.shadowBlur=40; ctx.shadowColor='#ffaa00';
+    const bg=ctx.createLinearGradient(palm.x,palm.y,ex,ey);
+    bg.addColorStop(0,'rgba(255,200,60,0.0)');
+    bg.addColorStop(.15,'rgba(255,160,30,0.95)');
+    bg.addColorStop(.7,'rgba(255,90,0,0.7)');
+    bg.addColorStop(1,'rgba(255,40,0,0.0)');
+    ctx.strokeStyle=bg; ctx.lineWidth=gesture==='point'?8:4;
+    ctx.lineCap='round';
+    ctx.beginPath();ctx.moveTo(palm.x,palm.y);ctx.lineTo(ex,ey);ctx.stroke();
+    // Outer glow
+    ctx.shadowBlur=80; ctx.shadowColor='#ff5500';
+    ctx.strokeStyle='rgba(255,120,20,0.25)'; ctx.lineWidth=gesture==='point'?24:12;
+    ctx.beginPath();ctx.moveTo(palm.x,palm.y);ctx.lineTo(ex,ey);ctx.stroke();
+    ctx.restore();
+
+    // Spawn particles along beam
+    for(let s=0;s<4;s++){
+      const f=rand(.1,.9);
+      const bx=palm.x+ndx*beamLen*f, by=palm.y+ndy*beamLen*f;
+      const perp=rand(-1.5,1.5);
+      addSpark(bx,by, -ndy*perp+rand(-1,1), ndx*perp+rand(-1,1), rand(22,48));
+    }
+
+    // If pointing — beam all the way to portal center, push portal tiltX/Y
+    if(gesture==='point') {
+      portal.tiltX = lerp(portal.tiltX, (palm.x - portal.cx) / portal.baseR * .5, .08);
+      portal.tiltY = lerp(portal.tiltY, (palm.y - portal.cy) / portal.baseR * .3, .08);
+
+      // Splat sparks at portal
+      if(Math.random()<.4){
+        const sx=portal.cx+rand(-30,30), sy=portal.cy+rand(-30,30);
+        for(let s=0;s<3;s++){
+          const a=rand(0,TAU); const spd=rand(1,4);
+          addSpark(sx,sy,Math.cos(a)*spd,Math.sin(a)*spd,rand(25,50),true);
+        }
+      }
+    }
+  }
+
+  // ── Draw trails ───────────────────────────────
+  Object.values(trails).forEach(tr=>tr.draw(ctx));
+
+  // ── Palm circle glow ──────────────────────────
+  ctx.save();
+  ctx.shadowBlur=30; ctx.shadowColor='#ff8800';
+  const pg=ctx.createRadialGradient(palm.x,palm.y,0,palm.x,palm.y,gesture==='open'?40:22);
+  pg.addColorStop(0,`rgba(255,180,50,${gesture==='open'?.45:.2})`);
+  pg.addColorStop(.5,`rgba(255,80,0,${gesture==='open'?.18:.07})`);
+  pg.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=pg; ctx.beginPath();ctx.arc(palm.x,palm.y,gesture==='open'?40:22,0,TAU);ctx.fill();
+  ctx.restore();
+}
+
+// ── Gesture → Portal logic ──────────────────────────────────────
+const statusEl = document.getElementById('status');
+let lastGesture='none';
+function showStatus(msg) {
+  statusEl.textContent=msg; statusEl.style.opacity=1;
+  clearTimeout(statusEl._t);
+  statusEl._t=setTimeout(()=>statusEl.style.opacity=0,2000);
+}
+
+function applyGesture(g) {
+  if(g===lastGesture) return;
+  lastGesture=g;
+  if(g==='open'){
+    portal.targetScale=1;
+    showStatus('PORTAL OPENING…');
+    // burst
+    for(let i=0;i<60;i++){
+      const a=rand(0,TAU), spd=rand(1,5);
+      addSpark(portal.cx,portal.cy,Math.cos(a)*spd,Math.sin(a)*spd,rand(20,50),true);
+    }
+  } else if(g==='fist') {
+    portal.targetScale=0;
+    showStatus('PORTAL CLOSING…');
+  } else if(g==='point') {
+    if(portal.targetScale<0.5) { portal.targetScale=1; showStatus('BEAM CHANNELED'); }
+  }
+}
+
+// ── Main Loop ───────────────────────────────────────────────────
+let t=0, lastSpark=0;
+
+function tick(ts) {
+  t = ts * .001;
+
+  // Portal scale
+  portal.scale = lerp(portal.scale, portal.targetScale, .03);
+
+  // If no hand, drift tilt back to zero
+  if(!handData) {
+    portal.tiltX = lerp(portal.tiltX, 0, .05);
+    portal.tiltY = lerp(portal.tiltY, 0, .05);
+  }
+
+  drawBG(t);
+  drawPortal(t);
+
+  // Update + draw sparks
+  sparks = sparks.filter(s=>!s.dead);
+  const {ctx:hctx}=HAND;
+  // (spark draw happens inside drawHandLayer + inline below)
+  sparks.forEach(s=>{ s.update(); s.draw(hctx); });
+
+  // Hand
+  if(handData) {
+    const lm = handData.multiHandLandmarks[0];
+    if(lm) {
+      const g = detectGesture(lm);
+      gestureState = g;
+      applyGesture(g);
+      drawHandLayer(t, g, lm);
+    } else {
+      drawHandLayer(t,'none',null);
+      Object.values(trails).forEach(tr=>tr.clear());
+    }
+  } else {
+    HAND.ctx.clearRect(0,0,HAND.c.width,HAND.c.height);
+  }
+
+  // Ambient sparks when portal open
+  if(portal.scale>.5 && t-lastSpark>.08) {
+    const a=rand(0,TAU), r=portal.baseR*portal.scale;
+    const sx=portal.cx+Math.cos(a)*r*(rand(.85,1.1));
+    const sy=portal.cy+Math.sin(a)*r*(rand(.85,1.1));
+    const spd=rand(.4,2);
+    addSpark(sx,sy,Math.cos(a)*spd,Math.sin(a)*spd,rand(20,45));
+    lastSpark=t;
+  }
+
+  requestAnimationFrame(tick);
+}
+
+// ── MediaPipe Setup ─────────────────────────────────────────────
+document.getElementById('start-btn').addEventListener('click', async () => {
+  const loader = document.getElementById('loader');
+  loader.classList.add('hidden');
+
+  // Show HUD
+  setTimeout(()=>{
+    document.getElementById('hud-title').classList.add('show');
+    document.getElementById('hud-hint').classList.add('show');
+  },200);
+
+  // Camera preview
+  const previewDiv = document.getElementById('preview');
+  const previewVid = document.getElementById('preview-vid');
+
+  const videoEl = document.getElementById('video');
+
+  // Init MediaPipe Hands
+  const hands = new Hands({
+    locateFile: (file) =>
+      `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+  });
+
+  hands.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.7,
+    minTrackingConfidence: 0.6,
+  });
+
+  hands.onResults(results => {
+    handData = results;
+  });
+
+  // Start camera via MediaPipe Camera utility
+  const camera = new Camera(videoEl, {
+    onFrame: async () => {
+      await hands.send({ image: videoEl });
+    },
+    width: 640,
+    height: 480,
+  });
+
+  try {
+    await camera.start();
+    // Mirror preview
+    previewVid.srcObject = videoEl.srcObject;
+    previewDiv.style.display = 'block';
+    showStatus('HAND DETECTED — RAISE PALM');
+  } catch(err) {
+    console.error('Camera error:', err);
+    document.getElementById('loader').classList.remove('hidden');
+    document.getElementById('loader-title').textContent = 'CAMERA ACCESS DENIED';
+    document.getElementById('loader-sub').textContent = 'Please allow camera and reload.';
+    document.getElementById('start-btn').style.display='none';
+  }
+
+  requestAnimationFrame(tick);
+});
+</script>
+</body>
+</html>
